@@ -15,6 +15,7 @@ from torch.testing._internal.common_device_type import (
     dtypes,
     dtypesIfCPU,
     dtypesIfCUDA,
+    dtypesIfXPU,
     dtypesIfMPS,
     expectedFailureMPS,
     expectedFailureMPSComplex,
@@ -42,6 +43,7 @@ from torch.testing._internal.common_methods_invocations import (
 )
 from torch.testing._internal.common_mps import mps_ops_modifier
 from torch.testing._internal.common_utils import (
+    decorateIf,
     gradcheck,
     HardwareClassification,
     is_iterable_of_tensors,
@@ -49,6 +51,7 @@ from torch.testing._internal.common_utils import (
     parametrize,
     run_tests,
     skipIfNoSciPy,
+    skipIfTorchDynamo,
     slowTest,
     suppress_warnings,
     TEST_SCIPY,
@@ -295,6 +298,7 @@ class TestUnaryUfuncs(TestCase):
     @suppress_warnings
     @ops(reference_filtered_ops)
     @slowTestIf(IS_WINDOWS)
+    @decorateIf(unittest.skip("bool has no small values"), lambda p: p["dtype"] is torch.bool)
     def test_reference_numerics_small(self, device, dtype, op):
         if dtype == torch.bool:
             raise self.skipTest("bool has no small values")
@@ -307,6 +311,10 @@ class TestUnaryUfuncs(TestCase):
     @suppress_warnings
     @ops(reference_filtered_ops)
     @slowTestIf(IS_WINDOWS)
+    @decorateIf(
+        unittest.skip("bool, uint8, and int8 dtypes have no large values"),
+        lambda p: p["dtype"] in (torch.bool, torch.uint8, torch.int8),
+    )
     def test_reference_numerics_large(self, device, dtype, op):
         if dtype in (torch.bool, torch.uint8, torch.int8):
             raise self.skipTest("bool, uint8, and int8 dtypes have no large values")
@@ -595,6 +603,13 @@ class TestUnaryUfuncs(TestCase):
         y.relu_()
         self.assertEqual(torch.signbit(y), exp)
 
+    @skipIfTorchDynamo("dynamo drops the sign of a -nan constant")
+    @dtypes(torch.float16, torch.float32, torch.float64)
+    def test_signbit_signed_nan(self, device, dtype):
+        x = torch.tensor([-nan, nan], device=device, dtype=dtype)
+        exp = torch.tensor([True, False], device=device)
+        self.assertEqual(torch.signbit(x), exp)
+
     @dtypes(torch.float16, torch.bfloat16, torch.float32, torch.float64)
     def test_clamp_signed_zero(self, device, dtype):
         x = torch.tensor([-0.0, 0.0], device=device, dtype=dtype)
@@ -720,6 +735,18 @@ class TestUnaryUfuncs(TestCase):
             RuntimeError, r"polygamma\(n, x\) does not support negative n\."
         ):
             torch.polygamma(-1, torch.tensor([1.0, 2.0], device=device))
+
+    @dtypes(torch.float16, torch.bfloat16, torch.float32, torch.float64)
+    def test_angle_signed_zero(self, device, dtype):
+        x = torch.tensor([-0.0, 0.0, -1.0, 1.0, nan], device=device, dtype=dtype)
+        x_np = x.cpu().to(
+            torch.float64 if dtype == torch.float64 else torch.float32
+        ).numpy()
+
+        actual = torch.angle(x)
+        expected = torch.from_numpy(np.angle(x_np)).to(dtype)
+
+        self.assertEqual(actual, expected)
 
     @dtypes(torch.complex64, torch.complex128)
     def test_abs_angle_complex_to_float(self, device, dtype):
@@ -1407,6 +1434,7 @@ class TestUnaryUfuncs(TestCase):
             self._i0_helper(t)
 
     @dtypesIfCUDA(*floating_types_and(torch.half, torch.bfloat16))
+    @dtypesIfXPU(*floating_types_and(torch.half, torch.bfloat16))
     @dtypes(torch.bfloat16, torch.float32, torch.float64)
     @unittest.skipIf(not TEST_SCIPY, "SciPy not found")
     def test_i0_range1(self, device, dtype):
@@ -1415,6 +1443,7 @@ class TestUnaryUfuncs(TestCase):
         self._i0_range_helper(13.25, device, dtype)
 
     @dtypesIfCUDA(*floating_types_and(torch.half, torch.bfloat16))
+    @dtypesIfXPU(*floating_types_and(torch.half, torch.bfloat16))
     @dtypes(torch.bfloat16, torch.float32, torch.float64)
     @unittest.skipIf(not TEST_SCIPY, "SciPy not found")
     def test_i0_range2(self, device, dtype):
@@ -1430,6 +1459,7 @@ class TestUnaryUfuncs(TestCase):
         self._i0_range_helper(709.75, device, dtype)
 
     @dtypesIfCUDA(*floating_types_and(torch.half, torch.bfloat16))
+    @dtypesIfXPU(*floating_types_and(torch.half, torch.bfloat16))
     @dtypes(torch.bfloat16, torch.float32, torch.float64)
     @unittest.skipIf(not TEST_SCIPY, "SciPy not found")
     def test_i0_special(self, device, dtype):
@@ -1440,6 +1470,7 @@ class TestUnaryUfuncs(TestCase):
         self.assertTrue(torch.i0(t).isnan().all())
 
     @dtypesIfCUDA(*floating_types_and(torch.half, torch.bfloat16))
+    @dtypesIfXPU(*floating_types_and(torch.half, torch.bfloat16))
     @dtypes(torch.bfloat16, torch.float32, torch.float64)
     @unittest.skipIf(not TEST_SCIPY, "SciPy not found")
     def test_special_i0_i1_vs_scipy(self, device, dtype):
@@ -1777,6 +1808,7 @@ class TestUnaryUfuncs(TestCase):
 
     @dtypes(*floating_and_complex_types_and(torch.bfloat16))
     @dtypesIfCUDA(*floating_and_complex_types_and(torch.half, torch.bfloat16))
+    @dtypesIfXPU(*floating_and_complex_types_and(torch.half, torch.bfloat16))
     @expectedFailureMPSComplex  # exp(inf+infj) is nan+nanj instead of inf+nanj
     def test_exp(self, device, dtype):
         for v in (2, -2) + ((1j, 1 + 1j) if dtype.is_complex else ()):
@@ -1952,8 +1984,8 @@ class TestUnaryUfuncsCpuOnly(TestCase):
         self.assertEqual(got, ref)
 
 
-class TestUnaryUfuncsCUDADevice(TestCase):
-    hw_classification = HardwareClassification.CUDA
+class TestUnaryUfuncsDeviceType(TestCase):
+    hw_classification = HardwareClassification.ACCELERATOR
 
     def test_nonzero_static_large(self, device):
         # large enough to have multiple iters per SM even on H100
@@ -2010,9 +2042,9 @@ class TestUnaryUfuncsCUDADevice(TestCase):
         self.assertEqual(y.cpu().view(torch.uint8), ref.view(torch.uint8))
 
 
-instantiate_device_type_tests(TestUnaryUfuncs, globals(), allow_mps=True)
+instantiate_device_type_tests(TestUnaryUfuncs, globals(), allow_mps=True, allow_xpu=True)
 instantiate_device_type_tests(TestUnaryUfuncsCpuOnly , globals(), only_for="cpu")
-instantiate_device_type_tests(TestUnaryUfuncsCUDADevice, globals(), only_for="cuda")
+instantiate_device_type_tests(TestUnaryUfuncsDeviceType, globals(), except_for=("cpu",), allow_xpu=True)
 
 if __name__ == "__main__":
     run_tests()
